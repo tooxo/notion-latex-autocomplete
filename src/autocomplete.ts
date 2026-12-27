@@ -92,6 +92,40 @@ class AttachedEquationField {
                 this.updateCompletionList(true);
 
                 break
+            case "{":
+            case "[":
+            case "(": {
+                const bracket_counterpart_map = new Map([["{", "}"], ["[", "]"], ["(", ")"]]);
+
+                const numRange = window.getSelection()?.rangeCount;
+                if (!this.state.active && window.getSelection() !== null && numRange) {
+                    const range = window.getSelection()!.getRangeAt(0);
+                    if (!range.collapsed) {
+                        // check if something is selected
+                        const sel = window.getSelection()!;
+
+                        const open = document.createTextNode(e.key);
+                        const close = document.createTextNode(bracket_counterpart_map.get(e.key)!);
+
+                        const startRange = range.cloneRange();
+                        startRange.insertNode(open);
+                        startRange.collapse(false);
+                        startRange.insertNode(close);
+
+                        range.setStartAfter(open);
+                        range.setEndBefore(close);
+
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+
+                        e.preventDefault();
+
+                        this.equation_field.dispatchEvent(new InputEvent("input", {bubbles: true}));
+                    }
+                }
+
+                break
+            }
             case "Tab":
                 e.preventDefault();
                 e.stopPropagation();
