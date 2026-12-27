@@ -138,21 +138,17 @@ export class KatexFunction {
     public string() {
         return this.partwise().join("");
     }
-
-    public matches(query: string, ignoreCase = false): boolean {
-        if (query.startsWith("\\")) query = query.substring(1);
-        return ignoreCase ? this.empty().toLowerCase().includes(query.toLowerCase()) : this.empty().includes(query);
-    }
 }
 
 export const all_functions: KatexFunction[] = [];
 try {
     const functions = katexFunctions;
     const ignored_function_types: FunctionType[] = ["environment", "rule", "internal", "html", "includegraphics", "cdlabel", "cdlabelparent", "textord"];
+    const ignored_functions = ["\\(", "\\)", "\\]"]
     for (const key of Object.keys(functions)) {
         if (!key.startsWith("\\") || key.startsWith("\\\\")) continue;
         const fn = functions[key];
-        if (ignored_function_types.includes(fn.type)) continue;
+        if (ignored_function_types.includes(fn.type) || ignored_functions.includes(key)) continue;
 
         let args = parseArgumentTypes(fn.numArgs, fn.argTypes);
         if (fn.type === "delimsizing")
@@ -168,7 +164,7 @@ try {
     }
 
     const macros = katexMacros;
-    const ignored_macros: string[] = ["\\bra@ket", "\\bra@set", "\\@hspace", "\\@hspacer"];
+    const ignored_macros: string[] = ["\\bra@ket", "\\bra@set", "\\@hspace", "\\@hspacer", "\\tmspace"];
     for (const key of Object.keys(macros)) {
         if (!key.startsWith("\\")) continue;
         if (ignored_macros.includes(key)) continue;

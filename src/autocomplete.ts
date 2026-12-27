@@ -1,10 +1,10 @@
 "use strict"
-import {findElementBeforePosition, getCursorPosition, setCursorPosition, sort_value} from "./contextless"
+import {findElementBeforePosition, getCursorPosition, setCursorPosition} from "./contextless"
 import {printPrettier} from "prettier-plugin-latex/standalone.js";
-import katex from "katex";
 
-import {Box, EntryBody, MessageBroker, QueryMessage, QueryResponse, StoreMessage} from "./message"
 import {all_functions, KatexFunction} from "./constants";
+import {Completion, MatcherAndRanker} from "./matcher_and_ranker";
+import {KVStore} from "./kv_store/kv_store";
 
 class JumpPoint {
     target: Node;
@@ -21,12 +21,12 @@ class AutoCompleteState {
     allCompletions = all_functions
 
     partial: string | null = null
-    currentlyFittingCompletions: KatexFunction[] = []
+    currentlyFittingCompletions: Completion[] = []
     currentlySelected = 0
 
     jumpPoints: JumpPoint[] = []
 
-    lastCompletions: KatexFunction[] = []
+    lastAcceptedCompletions: KatexFunction[] = []
 }
 
 class AttachedEquationField {
@@ -58,6 +58,21 @@ class AttachedEquationField {
     }
 
     autoFormatEnabled: boolean = true;
+
+    incrementCompletionList(increment: number) {
+        const border = this.state.currentlySelected === 0 || this.state.currentlySelected === this.state.currentlyFittingCompletions.length - 1;
+        let newPosition = this.state.currentlySelected + increment;
+        if (!border)
+            newPosition = Math.max(Math.min(newPosition, this.state.currentlyFittingCompletions.length - 1), 0);
+
+        if (newPosition < 0) {
+            newPosition = this.state.currentlyFittingCompletions.length - 1;
+        }
+        if (newPosition >= this.state.currentlyFittingCompletions.length) {
+            newPosition = 0;
+        }
+        this.selectElement(newPosition, true);
+    }
 
     keyDownEvent(e: KeyboardEvent) {
         // rudimentary debounce
@@ -99,21 +114,34 @@ class AttachedEquationField {
                 }
 
                 e.preventDefault()
-                this.state.currentlySelected++;
-                this.updateCompletionList(false)
+                this.incrementCompletionList(1);
                 break
             case "ArrowUp":
                 if (!this.state.active) {
                     return;
                 }
+                e.preventDefault()
+
+                this.incrementCompletionList(-1);
+                break
+            case "PageUp": {
+                if (!this.state.active) {
+                    return;
+                }
 
                 e.preventDefault()
-                this.state.currentlySelected--;
-                if (this.state.currentlySelected < 0) {
-                    this.state.currentlySelected = this.state.currentlyFittingCompletions.length - 1;
+                this.incrementCompletionList(-10);
+                break;
+            }
+            case "PageDown": {
+                if (!this.state.active) {
+                    return;
                 }
-                this.updateCompletionList(false)
-                break
+
+                e.preventDefault()
+                this.incrementCompletionList(10);
+                break;
+            }
             case 'k':
             case 'j':
                 if (e.altKey && e.ctrlKey && !e.shiftKey && this.autoFormatEnabled) {
@@ -262,12 +290,6 @@ class AttachedEquationField {
     addCallbacks() {
         this.equation_field.addEventListener('keydown', (e: Event) => this.keyDownEvent((e as KeyboardEvent)));
         this.equation_field.addEventListener('input', (e) => this.inputEvent((e as InputEvent)));
-        this.equation_field.addEventListener('blur', (_ignored) => {
-            if (!debug) {
-                // this.close()
-            }
-        })
-
         this.equation_field.addEventListener('focusout', (_ignored) => {
             console.log("focusout!")
         })
@@ -283,7 +305,6 @@ class AttachedEquationField {
         this.completionsDiv.addEventListener("mousedown", (e) => {
             e.preventDefault();
         });
-        // document.addEventListener('click', () => this.updatePositionCompletionList());
     }
 
     private getPartial() {
@@ -305,6 +326,10 @@ class AttachedEquationField {
             preamble_pattern + command_pattern + "$"
         ).exec(part);
         if (command_match === null) {
+            // empty command
+            if (new RegExp(preamble_pattern + String.raw`\\` + "$").exec(part) !== null) return "\\";
+        }
+        if (command_match === null) {
             console.log("select: nothing valid is currently selected");
             return null;
         }
@@ -317,11 +342,24 @@ class AttachedEquationField {
         return currently_selected;
     }
 
+    private selectElement(index: number, jump: boolean) {
+        this.state.currentlySelected = index;
+        this.completionsDiv.querySelector(".selected")?.classList.remove("selected");
+        this.completionsDiv.children[index]?.classList.add("selected");
+
+        if (jump)
+            if (this.state.currentlyFittingCompletions.length > 0) {
+                this.completionsDiv.querySelector(".selected")?.scrollIntoView({
+                    block: "nearest", inline: "nearest", behavior: "instant"
+                })
+            }
+    }
+
     updateCompletionList(updateLocation = true) {
         const previousSelection = this.state.currentlyFittingCompletions[this.state.currentlySelected]
 
-        this.state.currentlyFittingCompletions = []
-        this.completionsDiv.innerHTML = ''
+        this.state.currentlyFittingCompletions = [];
+        this.completionsDiv.innerHTML = '';
 
         const defer = () => {
             if (this.state.currentlyFittingCompletions.length === 0) {
@@ -338,37 +376,16 @@ class AttachedEquationField {
         }
 
         this.state.partial = this.getPartial();
-
         console.log("partial='%s'", this.state.partial);
         if (this.state.partial === null) {
             return defer();
         }
 
-        for (const lastSelectionElement of this.state.lastCompletions) {
-            if (lastSelectionElement.matches(this.state.partial)) {
-                this.state.currentlyFittingCompletions.push(lastSelectionElement)
-            }
-        }
+        const matcherAndRanker = new MatcherAndRanker(this.state.allCompletions, this.state.lastAcceptedCompletions);
+        this.state.currentlyFittingCompletions = matcherAndRanker.getCompletions(this.state.partial);
 
-        const lowPriorityCurrent: KatexFunction[] = []
-        for (const completion of this.state.allCompletions) {
-            if (completion.matches(this.state.partial) && !lowPriorityCurrent.includes(completion) && !this.state.currentlyFittingCompletions.includes(completion)) {
-                lowPriorityCurrent.push(completion)
-            }
-        }
-
-        for (const completion of this.state.allCompletions) {
-            if (completion.matches(this.state.partial, true) && !lowPriorityCurrent.includes(completion) && !this.state.currentlyFittingCompletions.includes(completion)) {
-                lowPriorityCurrent.push(completion)
-            }
-        }
-
-        lowPriorityCurrent.sort((a, b) => sort_value(this.state.partial!, b, completion_ranking) - sort_value(this.state.partial!, a, completion_ranking));
-        this.state.currentlyFittingCompletions.push(...lowPriorityCurrent)
-        this.state.currentlyFittingCompletions = this.state.currentlyFittingCompletions.flat()
-
-        if (previousSelection !== undefined && this.state.currentlyFittingCompletions.includes(previousSelection)) {
-            this.state.currentlySelected = this.state.currentlyFittingCompletions.indexOf(previousSelection)
+        if (previousSelection !== undefined) {
+            this.state.currentlySelected = Math.max(this.state.currentlyFittingCompletions.map((completion) => completion.fun).indexOf(previousSelection.fun), 0);
         } else {
             this.state.currentlySelected = 0
         }
@@ -376,92 +393,59 @@ class AttachedEquationField {
         console.log("currentlySelected=", this.state.currentlySelected)
         console.log(this.state.currentlyFittingCompletions)
 
+        const start = performance.now();
+
+
+        const fragment = document.createDocumentFragment();
         for (let i = 0; i < this.state.currentlyFittingCompletions.length; i++) {
-            const p_elem = document.createElement("p")
-            this.completionsDiv.appendChild(p_elem)
+            const element = this.state.currentlyFittingCompletions[i].renderInto(fragment, this.state.partial);
 
-            p_elem.hidden = true;
-
-            const span_elem = document.createElement("span");
-            span_elem.classList.add("name");
-
-            try {
-                katex.render(this.state.currentlyFittingCompletions[i].render(), p_elem, {
-                    throwOnError: true
-                });
-
-                const katex_elem = p_elem.getElementsByClassName("katex").item(0)!;
-                const wanted_height = katex_elem.scrollHeight;
-                const height = katex_elem.getBoundingClientRect().height;
-
-                // prevent overflow by scaling down
-                if (Math.abs(wanted_height - height) > 1) {
-                    // too far apart, scale
-
-                    const scale = height / wanted_height;
-                    katex_elem.setAttribute("style", "transform: scale(" + scale + ");");
-                }
-            } catch (err) {
-                console.log("error while rendering", err);
-                p_elem.appendChild(document.createElement("span"));
-            }
-
-            p_elem.appendChild(span_elem);
-
-            span_elem.innerHTML = this.state.currentlyFittingCompletions[i].string()
-
-            if (i === this.state.currentlySelected) {
-                p_elem.classList.add("selected")
-            }
-            p_elem.addEventListener(
-                "click", () => {
-                    this.state.currentlySelected = i;
-                    this.completionsDiv.querySelector(".selected")?.classList.remove("selected");
-                    p_elem.classList.add("selected");
-                }
-            )
-            p_elem.addEventListener("dblclick", () => this.acceptAutocompletion())
-
-            p_elem.hidden = false;
+            element.addEventListener("click", () => this.selectElement(i, false))
+            element.addEventListener("dblclick", () => this.acceptAutocompletion());
         }
+        this.completionsDiv.appendChild(fragment);
+        console.log("Time Taken:", performance.now() - start, "ms");
 
-        if (this.state.currentlyFittingCompletions.length > 0) {
-            this.completionsDiv.querySelector(".selected")?.scrollIntoView({
-                block: "nearest", inline: "nearest", behavior: "instant"
-            })
-        }
+        this.selectElement(this.state.currentlySelected, true);
 
         return defer();
     }
 
     updatePositionCompletionList() {
-        let target: Element | null;
-        const selection = window.getSelection();
-        if (selection?.focusNode === null) {
-            debugger;
-            return;
-        }
+        requestAnimationFrame(
+            () => setTimeout(
+                () => {
+                    let target: Element | null;
+                    const selection = window.getSelection();
+                    // TODO: Return if selection or selection.focusNode is null before reading focusNode below.
+                    if (selection?.focusNode === null) {
+                        debugger;
+                        return;
+                    }
 
-        const fn = selection!.focusNode;
-        if (fn instanceof Text) {
-            // if there is a "temp" node for rendering, we skip it
-            if (!fn.nodeValue!.startsWith("\\")) {
-                target = fn.previousSibling as Element | null;
-            } else {
-                target = fn.parentNode as Element | null;
-            }
-        } else {
-            target = fn as Element | null;
-        }
-        if (target === null) {
-            if (this.state.active) debugger;
-            return;
-        }
+                    const fn = selection!.focusNode;
+                    if (fn instanceof Text) {
+                        // if there is a "temp" node for rendering, we skip it
+                        if (!fn.nodeValue!.startsWith("\\")) {
+                            target = fn.previousSibling as Element | null;
+                        } else {
+                            target = fn.parentNode as Element | null;
+                        }
+                    } else {
+                        target = fn as Element | null;
+                    }
+                    if (target === null) {
+                        if (this.state.active) debugger;
+                        return;
+                    }
 
-        console.log("update position", selection!.focusNode, target, target.getBoundingClientRect().top + target.getBoundingClientRect().height + "px", target.getBoundingClientRect().left + "px", target.getBoundingClientRect().height + "px");
+                    console.log("update position", selection!.focusNode, target, target.getBoundingClientRect().top + target.getBoundingClientRect().height + "px", target.getBoundingClientRect().left + "px", target.getBoundingClientRect().height + "px");
 
-        this.completionsDiv.style.top = target.getBoundingClientRect().top + target.getBoundingClientRect().height + "px";
-        this.completionsDiv.style.left = target.getBoundingClientRect().left + "px";
+                    this.completionsDiv.style.top = target.getBoundingClientRect().top + target.getBoundingClientRect().height + "px";
+                    this.completionsDiv.style.left = target.getBoundingClientRect().left + "px";
+                }, 0
+            )
+        )
     }
 
     jumpToNextJumpPoint() {
@@ -497,7 +481,7 @@ class AttachedEquationField {
         }
 
         const jumpPoints: number[] = []
-        for (const part of selectedElement.partwise()) {
+        for (const part of selectedElement.fun.partwise()) {
             if (jumpPoints.length === 0) {
                 jumpPoints.push(left.length - this.state.partial.length + part.length);
             } else {
@@ -505,12 +489,11 @@ class AttachedEquationField {
             }
         }
 
-        if (!this.state.lastCompletions.includes(selectedElement)) {
-            this.state.lastCompletions.push(selectedElement)
+        if (!this.state.lastAcceptedCompletions.includes(selectedElement.fun)) {
+            this.state.lastAcceptedCompletions.push(selectedElement.fun)
         }
-        completion_ranking.set(selectedElement, completion_ranking.get(selectedElement)! + 1);
 
-        target.innerText = left.substring(0, left.length - this.state.partial.length) + selectedElement.string() + right;
+        target.innerText = left.substring(0, left.length - this.state.partial.length) + selectedElement.fun.string() + right;
         target.dispatchEvent(new InputEvent("input", {bubbles: true}));
 
         const newJumpPoints = []
@@ -586,8 +569,19 @@ class DocumentObserver extends MutationObserver {
     }
 }
 
+export class Box {
+    height: number;
+    width: number;
+
+    constructor(height: number, width: number) {
+        this.height = height;
+        this.width = width;
+    }
+}
+
 class StoringResizeObserver extends ResizeObserver {
     storage_tag: string;
+    kvStore: KVStore = new KVStore();
 
     constructor(storage_tag: string) {
         super((entries) => this.callback(entries));
@@ -600,22 +594,15 @@ class StoringResizeObserver extends ResizeObserver {
         // dont store this
         if (box.width === 0 || box.height === 0) return;
 
-        messageBroker.query(
-            new StoreMessage(crypto.randomUUID(), new EntryBody(this.storage_tag, box)),
-        ).catch(console.error);
+        this.kvStore.put(this.storage_tag, box).catch(console.error);
     }
 
     async restore(element: HTMLElement) {
-        const response = await messageBroker.query(
-            new QueryMessage(
-                crypto.randomUUID(), this.storage_tag,
-            )
-        );
-        const m: QueryResponse = response as QueryResponse;
-        if (m.body !== null) {
-            element.style.height = m.body.height + "px";
-            element.style.width = m.body.width + "px";
-            console.log("restored saved size values.", this.storage_tag, m.body);
+        const box: Box | null = await this.kvStore.get(this.storage_tag);
+        if (box !== null) {
+            element.style.height = box.height + "px";
+            element.style.width = box.width + "px";
+            console.log("restored saved size values.", this.storage_tag, box);
         }
 
         return null;
@@ -630,7 +617,6 @@ class StoringResizeObserver extends ResizeObserver {
 
 const debug = false;
 
-const messageBroker = new MessageBroker((_) => Promise.resolve(null));
 
 const completion_ranking = new Map<KatexFunction, number>()
 for (const possibility of all_functions) {

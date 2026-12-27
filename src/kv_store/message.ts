@@ -11,27 +11,17 @@ export class Message<T> {
     }
 }
 
-export class Box {
-    height: number;
-    width: number;
-
-    constructor(height: number, width: number) {
-        this.height = height;
-        this.width = width;
-    }
-}
-
-export class EntryBody {
+export class EntryBody<V> {
     key: string;
-    value: Box;
+    value: V;
 
-    constructor(key: string, value: Box) {
+    constructor(key: string, value: V) {
         this.key = key;
         this.value = value;
     }
 }
 
-export class StoreMessage extends Message<EntryBody> {
+export class StoreMessage<V> extends Message<EntryBody<V>> {
     type = "notion-latex-message-store";
 }
 
@@ -43,7 +33,7 @@ export class QueryMessage extends Message<string> {
     type = "notion-latex-message-query";
 }
 
-export class QueryResponse extends Message<Box | null> {
+export class QueryResponse<V> extends Message<V | null> {
     type = "notion-latex-message-query-response";
 }
 
@@ -86,7 +76,7 @@ export class MessageBroker {
                 if (!(data.type)) return // not for us
                 if (!data.type.startsWith("notion-latex-message")) return;
 
-                let msg: Message<any> = data as Message<any>;
+                const msg: Message<never> = data as Message<never>;
 
                 msg.body = msg.body ?? null;
 

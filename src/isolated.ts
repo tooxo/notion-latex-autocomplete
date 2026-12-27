@@ -1,12 +1,12 @@
 import * as browser from "webextension-polyfill"
-import {Box, Message, MessageBroker, QueryMessage, QueryResponse, StoreMessage, StoreResponse} from "./message";
+import {Message, MessageBroker, QueryMessage, QueryResponse, StoreMessage, StoreResponse} from "./kv_store/message";
 
-async function store(storage_tag: string, box: Box) {
+async function store<V>(storage_tag: string, val: V) {
     return await new Promise((
         resolve, reject
     ) => {
         browser.storage.local.set(
-            {[storage_tag]: box}
+            {[storage_tag]: val}
         ).then(
             resolve,
             reject
@@ -14,10 +14,10 @@ async function store(storage_tag: string, box: Box) {
     })
 }
 
-async function restore(storage_tag: string) {
-    return await new Promise((resolve: (box: Box) => void, reject) => {
+async function restore<V>(storage_tag: string) {
+    return await new Promise((resolve: (box: V) => void, reject) => {
         browser.storage.local.get(storage_tag).then((value) => {
-            const box: Box = value[storage_tag] as Box;
+            const box: V = value[storage_tag] as V;
             return resolve(box);
         }, reject)
     })
@@ -26,7 +26,7 @@ async function restore(storage_tag: string) {
 async function handleIncomingMessage(message: Message<unknown>): Promise<Message<unknown> | null> {
     switch (message.type) {
         case "notion-latex-message-store": {
-            const m = message as StoreMessage;
+            const m = message as StoreMessage<unknown>;
             await store(
                 m.body.key,
                 m.body.value

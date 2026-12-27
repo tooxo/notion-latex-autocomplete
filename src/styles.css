@@ -27,11 +27,16 @@
 
     display: flex;
     justify-content: space-between;
-    flex-direction: row-reverse;
+    flex-direction: row;
 }
 
 #completions > p > span.katex {
     max-height: 24px;
+}
+
+.name > .highlight {
+    /*["#ecec93", "#eb5757", "#2783de"]*/
+    color: #ecec93;
 }
 
 #completions > p.selected {
@@ -54,6 +59,7 @@
         background-color: rgb(247, 247, 245);
         color: rgb(95, 94, 91);
     }
+
     #completions > p.selected {
         color: rgb(29, 27, 22)
     }
@@ -62,11 +68,19 @@
 
 div[role="dialog"] {
     resize: both;
+    min-height: 130px;
+    min-width: 240px;
 }
 
 div[role="dialog"] > div {
     height: 100%;
     align-items: unset !important;
+}
+
+div[role="dialog"] > div[role="alert"] {
+    flex-basis: 0;
+    flex-shrink: 0;
+    flex-grow: 0;
 }
 
 span.auto-completion-jump-cursor::after {
@@ -82,5 +96,7 @@ span.auto-completion-jump-cursor::after {
 }
 
 @keyframes opacity_breathe {
-    50% {opacity: 0.1;}
+    50% {
+        opacity: 0.1;
+    }
 }
